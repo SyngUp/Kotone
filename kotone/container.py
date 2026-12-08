@@ -18,6 +18,7 @@ the plaintext TLLV stream is already 16-byte aligned (payloadLength % 16 == 0).
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 import struct
 from typing import Any
@@ -27,10 +28,23 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.cmac import CMAC
 
 SPC_V2_VERSION = 2
 SPC_V2_RESERVED = 0
 SPC_V2_HEADER_LEN = 304
+
+SPC_V3_VERSION = 3
+SPC_V3_RESERVED = 0
+SPC_V3_HEADER_LEN = 328
+SPC_V3_INTEGRITY_TAG_LEN = 16
+SPC_V3_MIN_LEN = SPC_V3_HEADER_LEN + SPC_V3_INTEGRITY_TAG_LEN
+SPC_V3_WRAPPED_KEY_LEN = 256
+SPC_V3_CERT_HASH_LEN = 32
+SPC_V3_PROTOCOL_VERSION_UUID = bytes.fromhex("6644ff2ba87c99b6ff9655270cd068a6")
+SPC_V3_ENCRYPTION_KEY_SEED = bytes.fromhex("70d1e6c34f07e849b3a624340f4f176d")
+SPC_V3_INTEGRITY_KEY_SEED = bytes.fromhex("96d3435f6ef08d7d121fa86b253e4ac9")
+SPC_V3_ENCRYPTION_IV_SEED = bytes.fromhex("c11b3ed1a3803f4e1322a08803145ac6")
 
 OFF_VERSION = 0x00
 OFF_RESERVED = 0x04
@@ -298,4 +312,181 @@ def parse_spc(
         "plaintext_tllv": plaintext_tllv,
         "checks": checks,
         "valid": all(checks.values()),
+    }
+
+
+def aes128_ecb_encrypt(key: bytes, plaintext: bytes) -> bytes:
+    """AES-128-ECB encrypt without padding; plaintext length must be a multiple of 16."""
+    k = bytes(key)
+    pt = bytes(plaintext)
+    if len(k) != 16:
+        raise ValueError(f"AES-128 key must be 16 bytes, got {len(k)}")
+    if len(pt) == 0 or len(pt) % 16 != 0:
+        raise ValueError(f"ECB plaintext length must be a positive multiple of 16, got {len(pt)}")
+    enc = Cipher(algorithms.AES(k), modes.ECB()).encryptor()
+    return enc.update(pt) + enc.finalize()
+
+
+def aes128_ecb_decrypt(key: bytes, ciphertext: bytes) -> bytes:
+    """AES-128-ECB decrypt without padding; ciphertext length must be a multiple of 16."""
+    k = bytes(key)
+    ct = bytes(ciphertext)
+    if len(k) != 16:
+        raise ValueError(f"AES-128 key must be 16 bytes, got {len(k)}")
+    if len(ct) == 0 or len(ct) % 16 != 0:
+        raise ValueError(f"ECB ciphertext length must be a positive multiple of 16, got {len(ct)}")
+    dec = Cipher(algorithms.AES(k), modes.ECB()).decryptor()
+    return dec.update(ct) + dec.finalize()
+
+
+def _select_rsa2048_leaf_cert(cert_bundle: bytes) -> tuple[bytes, rsa.RSAPublicKey]:
+    certs = split_der_certs(bytes(cert_bundle))
+    fallback: tuple[bytes, rsa.RSAPublicKey] | None = None
+    for _, der in certs:
+        cert_obj = x509.load_der_x509_certificate(der)
+        pub = cert_obj.public_key()
+        if isinstance(pub, rsa.RSAPublicKey):
+            if pub.key_size == 2048:
+                return der, pub
+            if fallback is None:
+                fallback = (der, pub)
+    if fallback is not None:
+        raise ValueError("SPC v3 requires a 2048-bit RSA leaf certificate")
+    raise ValueError("no RSA certificate found in certificate bundle")
+
+
+def derive_spc_v3_keys(master_key: bytes) -> tuple[bytes, bytes, bytes]:
+    """Derive ``(encryption_key, encryption_iv, integrity_key)`` from a 16-byte SPC v3 master key."""
+    mk = bytes(master_key)
+    if len(mk) != 16:
+        raise ValueError(f"master_key must be 16 bytes, got {len(mk)}")
+    enc_key = aes128_ecb_encrypt(mk, SPC_V3_ENCRYPTION_KEY_SEED)
+    enc_iv = aes128_ecb_encrypt(mk, SPC_V3_ENCRYPTION_IV_SEED)
+    int_key = aes128_ecb_encrypt(mk, SPC_V3_INTEGRITY_KEY_SEED)
+    return enc_key, enc_iv, int_key
+
+
+def compute_spc_v3_cmac(integrity_key: bytes, data: bytes) -> bytes:
+    """Compute the 16-byte AES-128-CMAC transport integrity tag for an SPC v3 message."""
+    key = bytes(integrity_key)
+    if len(key) != 16:
+        raise ValueError(f"integrity_key must be 16 bytes, got {len(key)}")
+    mac = CMAC(algorithms.AES(key))
+    mac.update(bytes(data))
+    return bytes(mac.finalize())
+
+
+def build_spc_v3_container(
+    plaintext_tllv: bytes,
+    cert_der: bytes,
+    *,
+    master_key: bytes | None = None,
+    protocol_version_uuid: bytes = SPC_V3_PROTOCOL_VERSION_UUID,
+) -> tuple[bytes, bytes, bytes]:
+    """Wrap a 16-byte-aligned TLLV stream into an SPC v3 container and return ``(spc_bytes, master_key, data_iv)``."""
+    plain = bytes(plaintext_tllv)
+    if not plain or len(plain) % 16 != 0:
+        raise ValueError(f"SPC v3 plaintext TLLV payload must be non-empty and 16-byte aligned, got {len(plain)}")
+    uuid_bytes = bytes(protocol_version_uuid)
+    if len(uuid_bytes) != 16:
+        raise ValueError(f"protocol_version_uuid must be 16 bytes, got {len(uuid_bytes)}")
+    mk = bytes(master_key) if master_key is not None else os.urandom(16)
+    if len(mk) != 16:
+        raise ValueError(f"master_key must be 16 bytes, got {len(mk)}")
+    leaf_der, pub_key = _select_rsa2048_leaf_cert(cert_der)
+    wrapped_key = rsa_oaep_sha256_encrypt(pub_key, mk)
+    if len(wrapped_key) != SPC_V3_WRAPPED_KEY_LEN:
+        raise ValueError(f"wrapped master key must be 256 bytes, got {len(wrapped_key)}")
+    cert_hash_256 = hashlib.sha256(leaf_der).digest()
+    enc_key, enc_iv, int_key = derive_spc_v3_keys(mk)
+    enc_payload = aes128_cbc_encrypt_nopad(enc_key, enc_iv, plain)
+    len_field = b"\x00" * 12 + struct.pack(">I", len(enc_payload))
+    cmac_input = wrapped_key + cert_hash_256 + len_field + enc_payload
+    integrity_tag = compute_spc_v3_cmac(int_key, cmac_input)
+    raw = struct.pack(">II", SPC_V3_VERSION, SPC_V3_RESERVED) + uuid_bytes + cmac_input + integrity_tag
+    return raw, mk, enc_iv
+
+
+def parse_spc_v3_container(
+    spc_bytes: bytes,
+    *,
+    expected_cert_der: bytes | None = None,
+    master_key: bytes | None = None,
+    private_key: Any | None = None,
+) -> dict[str, Any]:
+    """Parse and validate an SPC v3 binary container, optionally verifying CMAC and decrypting its TLLV payload."""
+    raw = bytes(spc_bytes)
+    checks: dict[str, bool] = {}
+    if len(raw) < SPC_V3_MIN_LEN:
+        checks["min_length"] = False
+        return {"valid": False, "version": None, "checks": checks, "plaintext_tllv": None}
+    checks["min_length"] = True
+
+    version, reserved = struct.unpack(">II", raw[0:8])
+    proto_uuid = raw[8:24]
+    wrapped_key = raw[24:280]
+    cert_hash_256 = raw[280:312]
+    reserved_pad = raw[312:324]
+    payload_length = struct.unpack(">I", raw[324:328])[0]
+    expected_total = SPC_V3_HEADER_LEN + payload_length + SPC_V3_INTEGRITY_TAG_LEN
+    checks["version_is_3"] = version == SPC_V3_VERSION
+    checks["reserved_zero"] = reserved == SPC_V3_RESERVED
+    checks["protocol_version_uuid"] = proto_uuid == SPC_V3_PROTOCOL_VERSION_UUID
+    checks["reserved_pad_zero"] = reserved_pad == b"\x00" * 12
+    checks["payload_aligned_16"] = payload_length > 0 and (payload_length % 16 == 0)
+    checks["length_matches"] = len(raw) == expected_total
+
+    if expected_cert_der is not None:
+        leaf_der, _ = _select_rsa2048_leaf_cert(expected_cert_der)
+        checks["cert_hash_matches"] = hmac.compare_digest(
+            cert_hash_256, hashlib.sha256(leaf_der).digest()
+        )
+
+    enc_payload = raw[SPC_V3_HEADER_LEN : SPC_V3_HEADER_LEN + payload_length] if checks["length_matches"] else b""
+    integrity_tag = raw[SPC_V3_HEADER_LEN + payload_length :] if checks["length_matches"] else b""
+
+    mk_resolved: bytes | None = None
+    if master_key is not None:
+        mk_bytes = bytes(master_key)
+        if len(mk_bytes) != 16:
+            raise ValueError(f"master_key must be 16 bytes, got {len(mk_bytes)}")
+        mk_resolved = mk_bytes
+    elif private_key is not None and checks["length_matches"]:
+        try:
+            decrypted = rsa_oaep_sha256_decrypt(private_key, wrapped_key)
+            if len(decrypted) >= 16:
+                mk_resolved = decrypted[:16]
+                checks["rsa_decrypt_ok"] = True
+            else:
+                checks["rsa_decrypt_ok"] = False
+        except Exception:
+            checks["rsa_decrypt_ok"] = False
+
+    enc_key: bytes | None = None
+    enc_iv: bytes | None = None
+    int_key: bytes | None = None
+    plaintext_tllv: bytes | None = None
+    if mk_resolved is not None and checks["length_matches"] and checks["payload_aligned_16"]:
+        enc_key, enc_iv, int_key = derive_spc_v3_keys(mk_resolved)
+        calc_cmac = compute_spc_v3_cmac(int_key, raw[24 : SPC_V3_HEADER_LEN + payload_length])
+        checks["cmac_valid"] = hmac.compare_digest(calc_cmac, integrity_tag)
+        if checks["cmac_valid"]:
+            plaintext_tllv = aes128_cbc_decrypt_nopad(enc_key, enc_iv, enc_payload)
+
+    valid = all(checks.values())
+    return {
+        "valid": valid,
+        "version": version,
+        "reserved": reserved,
+        "protocol_version_uuid": proto_uuid,
+        "wrapped_key": wrapped_key,
+        "cert_hash_256": cert_hash_256,
+        "payload_length": payload_length,
+        "integrity_tag": integrity_tag,
+        "master_key": mk_resolved,
+        "encryption_key": enc_key,
+        "data_iv": enc_iv,
+        "integrity_key": int_key,
+        "plaintext_tllv": plaintext_tllv,
+        "checks": checks,
     }

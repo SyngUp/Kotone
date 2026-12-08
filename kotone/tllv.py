@@ -40,8 +40,31 @@ TAG_SESSION_KEY_R1_INTEGRITY = 0xB349D4809E910687
 TAG_SESSION_KEY_R1 = 0x3D1A10B8BFFAC2EC
 TAG_R2 = 0x71B5595AC1521133
 
-# Observed NOT emitted by the generator:
-TAG_SUPPORTED_KEY_FORMAT_UNUSED = 0x8D8E84FA6CC35EB7
+# Extended / client-profile semantic tags (not emitted by legacy baseline v2 generator):
+TAG_SUPPORTED_KEY_FORMATS = 0x8D8E84FA6CC35EB7
+TAG_SUPPORTED_KEY_FORMAT_UNUSED = TAG_SUPPORTED_KEY_FORMATS
+TAG_KEXT_DENY_LIST = 0x70ECA6573388E329
+TAG_DEVICE_IDENTITY = 0x94C17CD676C69B59
+TAG_SKR1_V3 = 0x697AF6213858562F
+TAG_R2_V3 = 0xDB30B89DCB5834B3
+TAG_WINDOWS_EXT_CONTEXT = 0xC7C67FDBAF10FB7E
+TAG_WINDOWS_EXT_FLAGS = 0xCDE1413EB749A58C
+TAG_MACOS_PLATFORM_EXT = 0x44D4A37A8E2A749E
+TAG_APPLE_SILICON_ATTESTATION = 0x43EFAE046D5449A5
+TAG_APPLE_SILICON_CHIP_ID = 0x756440E240499F70
+
+EXTENDED_TAGS: tuple[int, ...] = (
+    TAG_SUPPORTED_KEY_FORMATS,
+    TAG_KEXT_DENY_LIST,
+    TAG_DEVICE_IDENTITY,
+    TAG_SKR1_V3,
+    TAG_R2_V3,
+    TAG_WINDOWS_EXT_CONTEXT,
+    TAG_WINDOWS_EXT_FLAGS,
+    TAG_MACOS_PLATFORM_EXT,
+    TAG_APPLE_SILICON_ATTESTATION,
+    TAG_APPLE_SILICON_CHIP_ID,
+)
 
 SEGMENT1_TAGS: tuple[int, ...] = (
     TAG_SECURITY_LEVEL_REPORT,
@@ -90,6 +113,16 @@ TAG_NAMES: dict[int, str] = {
     TAG_SESSION_KEY_R1_INTEGRITY: "SessionKeyR1Integrity",
     TAG_SESSION_KEY_R1: "SessionKeyR1",
     TAG_R2: "R2",
+    TAG_SUPPORTED_KEY_FORMATS: "SupportedKeyFormats",
+    TAG_KEXT_DENY_LIST: "KextDenyList",
+    TAG_DEVICE_IDENTITY: "DeviceIdentity",
+    TAG_SKR1_V3: "SessionKeyR1V3",
+    TAG_R2_V3: "R2V3",
+    TAG_WINDOWS_EXT_CONTEXT: "WindowsExtContext",
+    TAG_WINDOWS_EXT_FLAGS: "WindowsExtFlags",
+    TAG_MACOS_PLATFORM_EXT: "MacosPlatformExt",
+    TAG_APPLE_SILICON_ATTESTATION: "AppleSiliconAttestation",
+    TAG_APPLE_SILICON_CHIP_ID: "AppleSiliconChipId",
 }
 
 KNOWN_TAG_SET: frozenset[int] = frozenset(ALL_SEMANTIC_TAGS)
@@ -515,3 +548,16 @@ def extract_layout_from_full_blocks(blocks: Sequence[dict]) -> StreamLayout:
         return_request_decoy_count=rr_decoy_count,
         include_segment2=True,
     )
+
+
+def pack_tllv_block(tag: int, value: bytes, rng: RngLike, *, min_total: int = 0) -> bytes:
+    """Pack one 16-byte-aligned TLLV block with random tail padding."""
+    raw = bytes(value)
+    vlen = len(raw)
+    base_total = ((vlen + 15) // 16) * 16 if vlen > 0 else 16
+    total = max(base_total, int(min_total))
+    if total % 16 != 0:
+        total = ((total + 15) // 16) * 16
+    pad_len = total - vlen
+    pad = rng.randbytes(pad_len) if pad_len > 0 else b""
+    return struct.pack(">QII", int(tag), total, vlen) + raw + pad

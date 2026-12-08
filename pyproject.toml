@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kotone"
-version = "0.1.0"
-description = "Offline SPC v2 container toolkit: build and parse FairPlay Streaming key-request messages in pure Python."
+version = "0.2.0"
+description = "Offline SPC v2/v3 and CKC container toolkit: build and parse FairPlay Streaming key payloads in pure Python."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

@@ -24,12 +24,13 @@ from __future__ import annotations
 
 import os
 import random
+import struct
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from . import container, fields, movieid, session_key, tllv
+from . import container, fields, movieid, options as options_mod, session_key, tllv
 
 SEED_TLLV = 0x544C4C56
 SEED_EXT = 0x45585441
@@ -274,8 +275,39 @@ def inspect_spc(
     Supply private_key (an RSA private key object) to unwrap SPCK and decrypt the
     payload; supply spck when the payload key is already known.
     """
+    raw = bytes(data)
+    if len(raw) >= 4 and struct.unpack(">I", raw[:4])[0] == container.SPC_V3_VERSION:
+        parsed_v3 = container.parse_spc_v3_container(
+            raw,
+            expected_cert_der=expected_cert_der,
+            master_key=spck,
+            private_key=private_key,
+        )
+        out: dict[str, Any] = dict(parsed_v3)
+        plain = parsed_v3.get("plaintext_tllv")
+        out["decrypted"] = plain is not None
+        if plain is not None:
+            raw_tllvs = tllv.parse_tllv_stream(plain)
+            out["tllvs"] = raw_tllvs
+            out["blocks"] = [
+                {
+                    "index": b["index"],
+                    "offset": b["offset"],
+                    "tag": b["tag_hex"],
+                    "name": b["name"],
+                    "is_semantic": b["is_semantic"],
+                    "total": b["total"],
+                    "vlen": b["vlen"],
+                    "value_hex": b["value"].hex(),
+                }
+                for b in raw_tllvs
+            ]
+        else:
+            out["blocks"] = None
+        return out
+
     parsed = container.parse_spc(
-        bytes(data), expected_cert_der=expected_cert_der, spck=spck, private_key=private_key
+        raw, expected_cert_der=expected_cert_der, spck=spck, private_key=private_key
     )
     blocks = None
     if parsed["plaintext_tllv"] is not None:
@@ -306,3 +338,124 @@ def inspect_spc(
         "decrypted": parsed["plaintext_tllv"] is not None,
         "blocks": blocks,
     }
+
+
+def apply_tllv_options(
+    spc_bytes: bytes,
+    *,
+    cert_der: bytes,
+    spck: bytes,
+    options: options_mod.SpcTllvOptions,
+    seed: int | None = None,
+    container_version: int = container.SPC_V2_VERSION,
+) -> tuple[bytes, bytes]:
+    """Apply ``SpcTllvOptions`` to a base SPC v2 message and repackage as SPC v2 or v3."""
+    parsed = container.parse_spc(bytes(spc_bytes), spck=spck)
+    if not parsed.get("valid") or parsed.get("plaintext_tllv") is None:
+        raise ValueError("base SPC failed validation before TLLV alignment")
+    aligned_plain = options_mod.transform_tllv_stream(
+        bytes(parsed["plaintext_tllv"]),
+        options=options,
+        seed=seed,
+    )
+    if container_version == container.SPC_V3_VERSION:
+        rebuilt_v3, _, _ = container.build_spc_v3_container(
+            aligned_plain,
+            bytes(cert_der),
+            master_key=spck,
+        )
+        verify_v3 = container.parse_spc_v3_container(
+            rebuilt_v3,
+            expected_cert_der=bytes(cert_der),
+            master_key=spck,
+        )
+        if not verify_v3.get("valid"):
+            raise RuntimeError(f"aligned SPC v3 failed container validation: {verify_v3.get('checks')}")
+        return rebuilt_v3, aligned_plain
+    if container_version != container.SPC_V2_VERSION:
+        raise ValueError(f"unsupported SPC container version: {container_version}")
+    rebuilt = container.build_spc(
+        aligned_plain,
+        bytes(cert_der),
+        spck=spck,
+        data_iv=bytes(parsed["data_iv"]),
+    )
+    verify = container.parse_spc(rebuilt, expected_cert_der=bytes(cert_der), spck=spck)
+    if not verify.get("valid"):
+        raise RuntimeError(f"aligned SPC failed container validation: {verify.get('checks')}")
+    return bytes(rebuilt), aligned_plain
+
+
+def build_spc_v3_video(
+    cert_der: bytes,
+    key_uri: str,
+    adam_id: int,
+    *,
+    config: str | None = None,
+    spck: bytes | None = None,
+    seed: int | None = None,
+    now: int | None = None,
+    tllv_options: options_mod.SpcTllvOptions | None = None,
+    protocol_version_used: int = 2,
+    r2_v3: bytes | None = None,
+    sk_r1_v3: bytes | None = None,
+    ext_device_auth: bytes | None = None,
+    device_identity: bytes | None = None,
+    windows_ext_context: bytes | None = None,
+) -> SpcResult:
+    """Build an SPC v3 video container message aligned with Main/4K client options."""
+    if tllv_options is None:
+        opts = options_mod.SpcTllvOptions.windows_v3_video(
+            protocol_version_used=protocol_version_used,
+            ext_device_auth=ext_device_auth,
+            device_identity=device_identity,
+            r2_v3=r2_v3,
+            sk_r1_v3=sk_r1_v3,
+            windows_ext_context=windows_ext_context,
+        )
+    else:
+        updates: dict[str, Any] = {}
+        if ext_device_auth is not None:
+            updates["ext_device_auth"] = ext_device_auth
+        if device_identity is not None:
+            updates["device_identity"] = device_identity
+        if r2_v3 is not None:
+            updates["r2_v3"] = r2_v3
+        if sk_r1_v3 is not None:
+            updates["sk_r1_v3"] = sk_r1_v3
+        if windows_ext_context is not None:
+            updates["windows_ext_context"] = windows_ext_context
+        opts = replace(tllv_options, **updates) if updates else tllv_options
+
+    if spck is not None:
+        spck_bytes = _require_len(spck, 16, "spck")
+    elif seed is not None:
+        spck_bytes = random.Random(int(seed) ^ SEED_SPCK).randbytes(16)
+    else:
+        spck_bytes = os.urandom(16)
+
+    base = generate(
+        SpcRequest(
+            cert_der=bytes(cert_der),
+            key_uri=key_uri,
+            adam_id=int(adam_id),
+            config=config,
+            spck=spck_bytes,
+            seed=seed,
+            now=now,
+        )
+    )
+    v3_bytes, aligned_plain = apply_tllv_options(
+        base.data,
+        cert_der=bytes(cert_der),
+        spck=spck_bytes,
+        options=opts,
+        seed=seed,
+        container_version=container.SPC_V3_VERSION,
+    )
+    summary = dict(base.summary)
+    summary["tllv_options"] = opts.describe()
+    summary["spc_version"] = container.SPC_V3_VERSION
+    summary["container_len"] = len(v3_bytes)
+    summary["has_video_session_key"] = bool(opts.r2_v3 and opts.sk_r1_v3)
+    return SpcResult(data=v3_bytes, tllv=aligned_plain, summary=summary)

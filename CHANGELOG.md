@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project aims
 to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-08
+
+### Added
+- `kotone.options`: `SpcTllvOptions` with client profile presets (`baseline`, `reference_client`, `windows_client`, `windows_v3_video`, `macos_client`, `macos_v3_video`), extended TLLV field encoders (including `SupportedKeyFormats`, `StreamingIndicator` variants, Windows extension tags, macOS platform / Apple Silicon tags, and `R2_v3` / `SK_R1_v3`), and `transform_tllv_stream`.
+- `kotone.container`: SPC v3 binary container support (328-byte header, key/IV derivation, AES-128-CMAC integrity tag) via `derive_spc_v3_keys`, `compute_spc_v3_cmac`, `build_spc_v3_container`, and `parse_spc_v3_container`, plus `aes128_ecb_encrypt` / `aes128_ecb_decrypt`.
+- `kotone.generator`: `apply_tllv_options`, `build_spc_v3_video`, and automatic SPC v3 detection in `inspect_spc`.
+- `kotone.device_auth`: 88-byte `ExtDeviceAuthBlock` codecs and 36-byte compact macOS `DeviceIdentity` / `IOPlatformUUID` codecs.
+- `kotone.ckc`: offline CKC container and TLV parser/unwrapper (`parse_ckc`, `parse_slabs`, `ckc_wrap_key`, `decrypt_ckc_slabs`, `inspect_ckc_slabs`, `parse_session_key_version`, `parse_extended_ck`, `unwrap_ckc`, `unwrap_ckc_extended`).
+- Regression tests for `device_auth`, `options` + SPC v3 containers, and `ckc` (56 tests total).
+
 ## [0.1.0] - 2026-12-01
 
 ### Added
