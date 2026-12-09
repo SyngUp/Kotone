@@ -1,4 +1,4 @@
-# kotone
+# Kotone
 
 **Offline SPC v2 container toolkit.** Build and parse the key-request payload a
 client submits to a FairPlay Streaming (FPS) key service - in pure
@@ -9,6 +9,8 @@ payload is a TLLV stream made of 19 semantic fields plus a variable number of
 padding/decoy blocks. kotone can assemble a structurally valid message from a
 certificate bundle and, just as importantly, take one apart and explain every
 byte.
+
+The project is named after [Kotone Fujita (藤田ことね)](https://bangumi.tv/character/153577).
 
 ## Highlights
 
