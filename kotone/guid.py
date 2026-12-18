@@ -5,16 +5,15 @@ A GUID is a 111-character identifier made of six dot-separated segments:
     F1 . F2 . F3 . F4 . F5 . F6
 
     F1  36 hex chars (18 B)  G(android_id): the device-derived digest
-    F2  14 hex chars ( 7 B)  a constant segment (DEFAULT_F2; observed F2 differs per build)
-    F3  14 hex chars         a config string, normally all zeros
-    F4  14 hex chars         sha1(android_id as ASCII)[-14:]
-    F5  14 hex chars         all zeros
-    F6  14 hex chars         all zeros
+    F2  14 hex chars ( 7 B)  derived from an explicitly supplied MAC, or zeros
+    F3  14 chars            a config string, normally all zeros
+    F4  14 hex chars        sha1(android_id as ASCII)[-14:]
+    F5  14 hex chars        all zeros
+    F6  14 hex chars        all zeros
 
-F1 is computed in pure Python by the generated module kotone._guid_f1. F2 is a
-F1 is computed in pure Python by the generated module kotone._guid_f1. F2 is a
-constant; this library defaults it to all zeros, and OBSERVED_F2 records the
-value measured on the verified device for callers who need that variant.
+F1 and MAC-derived F2 use pure Python arithmetic. A fixed MAC gives a stable
+F2 independently of android_id. DEFAULT_F2 preserves the zero-filled default;
+OBSERVED_F2 retains a historical sample for reproducing an existing identity.
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ import hashlib
 import re
 
 from ._guid_f1 import f1, f1_digest20
+from ._guid_f2 import f2 as _mac_f2
 
 __all__ = [
     "DEFAULT_F2",
@@ -31,6 +31,7 @@ __all__ = [
     "normalize_android_id",
     "f1",
     "f1_digest20",
+    "f2_from_mac",
     "f4",
     "build_guid",
     "parse_guid",
@@ -49,6 +50,9 @@ SEGMENT_LENGTHS = (36, 14, 14, 14, 14, 14)
 
 _Z14 = "0" * 14
 _AID_RE = re.compile(r"[0-9A-Fa-f]{16}")
+_MAC_RE = re.compile(
+    r"(?:[0-9A-Fa-f]{12}|[0-9A-Fa-f]{2}(?P<sep>[:-])(?:[0-9A-Fa-f]{2}(?P=sep)){4}[0-9A-Fa-f]{2})"
+)
 #: Any 14 printable ASCII characters except '.', which would break the
 #: dot-separated layout. The service validates the segment length, not its content.
 _SEGMENT14_RE = re.compile(r"[\x21-\x2d\x2f-\x7e]{14}")
@@ -59,6 +63,24 @@ def normalize_android_id(android_id: str) -> str:
     if not isinstance(android_id, str) or not _AID_RE.fullmatch(android_id):
         raise ValueError(f"android_id must be exactly 16 hex characters, got: {android_id!r}")
     return android_id
+
+
+def f2_from_mac(mac: str | bytes) -> str:
+    """Return 14 lowercase hex characters derived from a six-byte MAC.
+
+    Accept six raw bytes or 12 hex digits, optionally separated consistently
+    by colons or hyphens. No host interfaces are queried. The arithmetic
+    reproduces the verified x86_64 native implementation.
+    """
+    if isinstance(mac, bytes):
+        raw = mac
+    elif isinstance(mac, str) and _MAC_RE.fullmatch(mac):
+        raw = bytes.fromhex(mac.replace(":", "").replace("-", ""))
+    else:
+        raise ValueError("mac must be six bytes or 12 hex digits with optional colon/hyphen separators")
+    if len(raw) != 6:
+        raise ValueError("mac must be exactly six bytes")
+    return _mac_f2(raw).hex()
 
 
 def f4(android_id: str) -> str:
@@ -76,18 +98,21 @@ def _check_segment14(value: str, name: str) -> str:
     return value
 
 
-def build_guid(android_id: str, f2: str = DEFAULT_F2, conf2: str = "") -> str:
-    """Build the full 111-character GUID for an android_id.
+def build_guid(
+    android_id: str, f2: str | None = None, conf2: str = "", *, mac: str | bytes | None = None
+) -> str:
+    """Build a 111-character GUID for an android_id.
 
-    android_id must be 16 hex chars (case is used verbatim). f2 is the 7-byte
-    constant segment given as 14 characters. conf2 is the optional F3 segment
-    (14 characters); when empty, F3 is 14 zeros. Only the length of these two
-    segments is meaningful to the service, so any printable ASCII characters
-    other than '.' are accepted.
+    With mac supplied, derive F2 from its six bytes. Explicit f2 and mac are
+    mutually exclusive. Otherwise f2 overrides the zero-filled default.
+    conf2 supplies the 14-character F3 segment, defaulting to zeros.
+    android_id is used verbatim; MAC hex notation is case-insensitive.
     """
     aid = normalize_android_id(android_id)
+    if mac is not None and f2 is not None:
+        raise ValueError("f2 and mac are mutually exclusive")
 
-    f2_norm = _check_segment14(f2 if f2 else DEFAULT_F2, "f2")
+    f2_norm = f2_from_mac(mac) if mac is not None else _check_segment14(f2 or DEFAULT_F2, "f2")
     f3 = _check_segment14(conf2 if conf2 else _Z14, "conf2")
 
     return ".".join([f1(aid).hex(), f2_norm, f3, f4(aid), _Z14, _Z14])

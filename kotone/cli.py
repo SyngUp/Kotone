@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, generator
-from .guid import DEFAULT_F2, build_guid, f1, parse_guid, verify_guid
+from .guid import DEFAULT_F2, build_guid, f1, f2_from_mac, parse_guid, verify_guid
 
 
 def _hex_arg(raw: str | None, expected_len: int, name: str) -> bytes | None:
@@ -101,7 +101,9 @@ def build_parser() -> argparse.ArgumentParser:
     _build_inspect_parser(sub)
     p_guid = sub.add_parser("guid", help="Build a GUID from an android_id.")
     p_guid.add_argument("android_id", help="16-hex android_id, used verbatim (case significant).")
-    p_guid.add_argument("--f2", default=None, help="Override the 14-character F2 segment (default: DEFAULT_F2).")
+    p_f2 = p_guid.add_mutually_exclusive_group()
+    p_f2.add_argument("--f2", default=None, help="Override the 14-character F2 segment (default: zeros).")
+    p_f2.add_argument("--mac", default=None, help="Derive F2 from a 6-byte MAC (12 hex digits, colon or hyphen notation).")
     p_guid.add_argument("--conf2", default=None, help="Override the 14-character F3 segment (default: zeros).")
     p_guid.add_argument("--json", action="store_true", help="Print the GUID and its segments as JSON.")
 
@@ -243,7 +245,8 @@ def _cmd_selftest(_args: argparse.Namespace) -> int:
         "semantic_block_count": sum(1 for b in parsed["blocks"] if b["is_semantic"]) == 19,
         "guid_f1_known_pair": f1("4b83c5e60a33f2d6").hex()
         == "2c3362d531abd4c8b7ad8024e64f1d0a63ca",
-        "guid_f2_is_constant": build_guid("4b83c5e60a33f2d6").split(".")[1] == DEFAULT_F2,
+        "guid_f2_default_is_zero": build_guid("4b83c5e60a33f2d6").split(".")[1] == DEFAULT_F2,
+        "guid_f2_known_mac": f2_from_mac("02:11:22:33:44:55") == "8a33621cf83e8c",
         "guid_length_111": len(build_guid("4b83c5e60a33f2d6")) == 111,
     }
     ok = all(checks.values())
@@ -259,8 +262,7 @@ def _cmd_selftest(_args: argparse.Namespace) -> int:
 
 
 def _cmd_guid(args: argparse.Namespace) -> int:
-    f2 = args.f2 if args.f2 is not None else DEFAULT_F2
-    result = build_guid(args.android_id, f2=f2, conf2=args.conf2 or "")
+    result = build_guid(args.android_id, f2=args.f2, conf2=args.conf2 or "", mac=args.mac)
     if args.json:
         parsed = parse_guid(result)
         print(json.dumps({
