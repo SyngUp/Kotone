@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project aims
 to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Pure-Python MAC-to-F2 arithmetic via `f2_from_mac`, exported from `kotone.guid` and `kotone`.
+- Optional `build_guid(..., mac=...)` and `kotone guid --mac` to derive F2 from an explicit six-byte MAC.
+
+### Changed
+- Corrected the description of F2: it depends on the selected network MAC, not a universal build constant. The zero-filled default and explicit F2 overrides are preserved; MAC and F2 overrides are mutually exclusive.
+- Added native MAC vector coverage, input validation, and CLI regression tests. Runtime MAC derivation has no emulator, native-library or snapshot dependency.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

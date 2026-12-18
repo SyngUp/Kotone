@@ -99,28 +99,41 @@ for block in parsed["blocks"]:
 
 ## GUID 生成
 
-kotone 也能离线复现设备 GUID。GUID 共 111 字符、点分 6 段；F1 由 android_id
-推导，F4 是 SHA-1 尾部，其余为常量：
+Kotone 能离线复现 111 字符、点分 6 段的设备 GUID：F1 由 android_id 推导，
+F2 可由显式 MAC 推导，F3 为可配置序列号段，F4 为 android_id 的 SHA-1 尾部，
+F5/F6 填零。
 
-```
+```sh
 kotone guid 4b83c5e60a33f2d6
-kotone guid 4b83c5e60a33f2d6 --json
+kotone guid 4b83c5e60a33f2d6 --mac 02:11:22:33:44:55 --json
 kotone parse-guid "<guid>" --android-id 4b83c5e60a33f2d6
 ```
 
 ```python
-from kotone import build_guid, parse_guid, verify_guid
+from kotone import build_guid, f2_from_mac, parse_guid, verify_guid
 
-guid = build_guid("4b83c5e60a33f2d6")          # 111 字符 GUID
-segments = parse_guid(guid)                    # F1..F6 与各段长度
-check = verify_guid(guid, "4b83c5e60a33f2d6")  # 重算 F1 与 F4
+f2 = f2_from_mac("02:11:22:33:44:55")       # "8a33621cf83e8c"
+guid = build_guid("4b83c5e60a33f2d6", mac="02:11:22:33:44:55")
+segments = parse_guid(guid)
+check = verify_guid(guid, "4b83c5e60a33f2d6")  # 仅验证 F1 与 F4
 ```
 
-android_id 按原样使用，十六进制大小写敏感（大小写得到不同摘要）。F2 默认是
-`00000000000000`；已验证设备上的实测值为 `97cccc9966e22c`，以 `OBSERVED_F2`
-保留，需要时用 `--f2` 传入。F3 通常为全 0，可用 `--conf2` 覆盖。服务端只校验这两段
-的长度（14 字符），所以 `f2` / `conf2` 接受任意 14 个可打印 ASCII 字符（点号除外），
-不要求十六进制。
+MAC 可传六个原始字节，或 12 位十六进制字符串；字符串支持无分隔、冒号分隔、
+连字符分隔，分隔符必须一致，大小写不敏感。MAC→F2 为纯 Python 算术，
+运行时不需要模拟器、原生库或快照，也不自动查询本机网卡。实现与已验证的
+x86_64 原生版本逐字节一致；其他库版本和架构尚未对比。
+
+同一 MAC 的 F2 不随 android_id 改变。应显式选择原生身份使用的网卡 MAC；
+原生实现从符合条件的网卡中选取 MAC，换环境时该值可能改变。迁移已有会话
+时应保留原来的完整 GUID/F2。
+
+未传 `mac` 时，F2 仍默认为 `00000000000000`；可用 `f2=` / `--f2` 显式覆盖，
+但不能与 `mac=` / `--mac` 同时使用。`OBSERVED_F2` 保留历史观测值
+`97cccc9966e22c`，它不是所有设备通用的常量。F3 默认填零，可用
+`conf2=` / `--conf2` 覆盖。两个显式段均接受 14 个可打印 ASCII 字符，点号除外。
+
+android_id 按原样使用，十六进制大小写敏感。`verify_guid` 仍只验证 F1 与 F4，
+不验证输入 MAC 或 F2。
 
 ## 确定性
 

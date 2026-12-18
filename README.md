@@ -110,30 +110,45 @@ Lower layers are usable on their own: `kotone.build_tllv_stream`,
 
 ## GUID generation
 
-kotone also reproduces the device GUID offline. A GUID is 111 characters in six
-dot-separated segments; F1 is derived from the android_id, F4 is the SHA-1 tail,
-and the rest are constants:
+kotone reproduces the device GUID offline. A GUID is 111 characters in six
+dot-separated segments: F1 is derived from android_id, F2 can be derived from an
+explicit MAC, F3 is a configurable serial segment, F4 is the SHA-1 tail of
+android_id, and F5/F6 are zero-filled.
 
-```
+```sh
 kotone guid 4b83c5e60a33f2d6
-kotone guid 4b83c5e60a33f2d6 --json
+kotone guid 4b83c5e60a33f2d6 --mac 02:11:22:33:44:55 --json
 kotone parse-guid "<guid>" --android-id 4b83c5e60a33f2d6
 ```
 
 ```python
-from kotone import build_guid, parse_guid, verify_guid
+from kotone import build_guid, f2_from_mac, parse_guid, verify_guid
 
-guid = build_guid("4b83c5e60a33f2d6")          # 111-char GUID
-segments = parse_guid(guid)                    # dict of F1..F6 and lengths
-check = verify_guid(guid, "4b83c5e60a33f2d6")  # recomputes F1 and F4
+f2 = f2_from_mac("02:11:22:33:44:55")       # "8a33621cf83e8c"
+guid = build_guid("4b83c5e60a33f2d6", mac="02:11:22:33:44:55")
+segments = parse_guid(guid)
+check = verify_guid(guid, "4b83c5e60a33f2d6")  # verifies F1 and F4 only
 ```
 
-The android_id is used verbatim, so hex case matters (upper- and lower-case give
-different digests). F2 defaults to `00000000000000`; the value observed on the
-verified device was `97cccc9966e22c` and is kept as `OBSERVED_F2` (pass it with
-`--f2`). F3 is normally zeros and can be set with `--conf2`. The service only
-checks that these segments are 14 characters long, so `f2` and `conf2` accept
-any 14 printable ASCII characters other than `.` (hex is not required).
+MAC input accepts six raw bytes or 12 hex digits, either without separators or
+with consistent colons/hyphens. MAC hex case does not matter. The MAC-to-F2
+arithmetic is pure Python: no emulator, native library, snapshot or host interface
+query is needed. It reproduces the verified x86_64 implementation; other native
+library versions and architectures have not been compared.
+
+A fixed MAC produces the same F2 independently of android_id. Select the MAC used
+by the native identity explicitly: the native implementation uses an eligible
+network interface, whose MAC can change across environments. When migrating an
+existing session, preserve its original GUID/F2.
+
+Without `mac`, F2 still defaults to `00000000000000`. An explicit `f2=` / `--f2`
+overrides it, and cannot be combined with `mac=` / `--mac`. The historical sample
+`97cccc9966e22c` remains available as `OBSERVED_F2`; it is not a universal constant.
+F3 defaults to zeros and can be set with `conf2=` / `--conf2`. Both explicit
+segments accept 14 printable ASCII characters other than `.`.
+
+android_id is used verbatim, so its hex case matters. `verify_guid` continues to
+verify F1 and F4; it does not check the supplied MAC or F2.
 
 ## Determinism
 

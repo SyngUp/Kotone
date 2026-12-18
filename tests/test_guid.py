@@ -81,6 +81,48 @@ class GuidTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             guid.parse_guid("a.b.c")
 
+    def test_native_f2_vectors(self):
+        vectors = {
+            "02:11:22:33:44:55": "8a33621cf83e8c",
+            "02:11:22:33:44:56": "bab10abf06e0b1",
+        }
+        for mac, expected in vectors.items():
+            with self.subTest(mac=mac):
+                self.assertEqual(guid.f2_from_mac(mac), expected)
+                self.assertEqual(kotone.f2_from_mac(mac), expected)
+
+    def test_mac_notations(self):
+        forms = ("aA:Bb:cC:Dd:eE:fF", "AA-BB-CC-DD-EE-FF", "aabbccddeeff", bytes.fromhex("aabbccddeeff"))
+        expected = guid.f2_from_mac(forms[-1])
+        for mac in forms:
+            with self.subTest(mac=mac):
+                self.assertEqual(guid.f2_from_mac(mac), expected)
+
+    def test_invalid_mac(self):
+        for bad in (None, 42, "", "0011223344", "00112233445566", "0:11:22:33:44:55",
+                    "02:11-22:33:44:55", "02:11:22:33:44:gg", "02 11 22 33 44 55",
+                    "02:11:22:33:44:55 ", b"short", bytes(7)):
+            with self.subTest(mac=bad), self.assertRaises(ValueError):
+                guid.f2_from_mac(bad)
+
+    def test_mac_guid_native_samples(self):
+        expected_f1_f4 = {
+            "504757af35065762": ("3b28f739c3319708347dde1836c1ab6eb66a", "05ce88f0e515ea"),
+            "4b83c5e60a33f2d6": ("2c3362d531abd4c8b7ad8024e64f1d0a63ca", "56630dc1f5028e"),
+        }
+        for aid, (first, fourth) in expected_f1_f4.items():
+            with self.subTest(android_id=aid):
+                actual = guid.build_guid(aid, mac="02:11:22:33:44:55")
+                expected = ".".join((first, "8a33621cf83e8c", "0" * 14, fourth, "0" * 14, "0" * 14))
+                self.assertEqual(actual, expected)
+                self.assertTrue(guid.verify_guid(actual, aid)["valid"])
+
+    def test_mac_and_explicit_f2_conflict(self):
+        for f2 in (guid.DEFAULT_F2, guid.OBSERVED_F2, ""):
+            with self.subTest(f2=f2), self.assertRaisesRegex(ValueError, "mutually exclusive"):
+                guid.build_guid("4b83c5e60a33f2d6", f2=f2, mac="021122334455")
+        self.assertEqual(guid.build_guid("4b83c5e60a33f2d6", f2=""), EXPECTED_GUID)
+
     def test_package_exports(self):
         self.assertEqual(kotone.build_guid("4b83c5e60a33f2d6"), EXPECTED_GUID)
 
@@ -101,6 +143,25 @@ class GuidCliTests(unittest.TestCase):
         res = self._run("guid", "4b83c5e60a33f2d6")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout.strip(), EXPECTED_GUID)
+
+    def test_guid_mac_command(self):
+        import json
+        res = self._run("guid", "4b83c5e60a33f2d6", "--mac", "02:11:22:33:44:55", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        result = json.loads(res.stdout)
+        self.assertEqual(result["f2"], "8a33621cf83e8c")
+        self.assertEqual(result["length"], 111)
+
+    def test_guid_f2_options_conflict(self):
+        res = self._run("guid", "4b83c5e60a33f2d6", "--mac", "021122334455", "--f2", guid.DEFAULT_F2)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("not allowed with argument", res.stderr)
+
+    def test_guid_invalid_mac_command(self):
+        res = self._run("guid", "4b83c5e60a33f2d6", "--mac", "invalid")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("mac", res.stderr.lower())
+        self.assertNotIn("Traceback", res.stderr)
 
     def test_parse_guid_command(self):
         res = self._run("parse-guid", EXPECTED_GUID, "--android-id", "4b83c5e60a33f2d6")
